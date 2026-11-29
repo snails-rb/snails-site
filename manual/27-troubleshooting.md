@@ -52,6 +52,10 @@ A model exists but `db/schema.sql` doesn't. If the table has no migration yet, w
 
 The app reads `Snails.app.secret_key_base` somewhere and the environment is unset. Set `SECRET_KEY_BASE` in `.env` (source it) or the platform's secret store. `snails doctor` shows the skip in development and the requirement in production. See [Configuration](16-configuration.md).
 
+### `config/db.rb is retired`
+
+`bin/dev`, `bin/test`, and `snails sync` stop when the app still carries `config/db.rb`. Rename it to `config/database.rb`, and update the require to `../snails-core/database/sqlite` or `../snails-core/database/postgresql`. See [Configuration](16-configuration.md).
+
 ### `PG_URL is required`
 
 `config/database.rb` selects the PostgreSQL adapter but the connection string is empty. Set `PG_URL`, or switch the require back to the SQLite backend. `bin/dev` starts a development container only when `PG_URL` is unset and the adapter is PostgreSQL.
@@ -79,6 +83,10 @@ The database is under contention. `Sqlx::Busy` is a SQLite lock wait past `DATAB
 ### A JSON response is the object's string form
 
 `render(json: record)` uses `record.as_json` when the record defines it. Otherwise the encoder falls back to `to_s`. Give the model an `as_json` that returns the payload format. See [Time, Dates, and JSON](17-time-dates-and-json.md).
+
+### `pins.toml requires snails vX.Y.Z or newer, but this CLI is ...`
+
+The installed CLI is older than the app's pin. It stops `bin/dev` and `bin/test` because the pin's code expects a newer CLI. Install the pinned release, then run the command again. `which -a snails` shows which install runs first when more than one exists. See [Updating Snails](26-updating-snails.md).
 
 ### The first `snails new` stops in a compiler build
 
