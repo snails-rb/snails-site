@@ -23,7 +23,7 @@ applying 20261111210824_baseline
 
 A plain `snails new` project has no schema, so `snails migrate load` prints `nothing to load`. That's normal: a project with no models needs no database file until a feature needs one. Its first migration is the first table you create.
 
-`load` is the explicit setup command. It creates the database when it is missing, loads `db/schema.sql` when one exists, replays pending migrations to record which files applied, then refreshes the schema dump. A SQLite app gets its `storage/` directory with the project, so this works before the first boot.
+`load` is the explicit setup command. It creates the database when it is missing, applies the migrations in order, then refreshes the schema dump. On a fresh database it applies every file; after the first load it applies only the pending ones. A project with no migrations loads `db/schema.sql` instead. A SQLite app gets its `storage/` directory with the project, so this works before the first boot.
 
 Nothing touches the database on its own. `bin/dev` never creates, loads, or applies anything. An uninitialized database or a pending migration stops the boot before the build. It prints `snails migrate load` for a fresh database or `snails migrate apply` once the applied-migration record exists.
 
@@ -73,7 +73,7 @@ The generated file starts with this header:
 20261112090000_add_slug_to_posts applied
 ```
 
-`snails migrate verify` confirms the schema dump still matches a replay of the migrations. `snails migrate check` exits non-zero while the database is uninitialized or anything is pending — the command to run before a deploy. It prints the repair command for the current environment.
+`snails migrate verify` confirms the schema dump still matches a replay of the migrations. Run it in CI before `bin/test`; the test database is built from `db/schema.sql`, so the CI step keeps a stale dump from reaching the suite. `snails migrate check` exits non-zero while the database is uninitialized or anything is pending — the command to run before a deploy. It prints the repair command for the current environment.
 
 ## When another system owns the schema
 
