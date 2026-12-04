@@ -24,7 +24,7 @@ class PostForm < Snails::Form
 end
 ```
 
-`attribute` declares the attribute name and the type the input must have. The build generates the `title` and `body` readers from those declarations; `form.title` works after the build. A form that declares only the older `FIELDS` line keeps its own readers and is not type-checked. An input key outside the declared attributes is ignored. A missing attribute reads `nil`. The form accepts a Hash and raises `ArgumentError` for anything else. `write_attribute` is the only writer; there are no generated setters. `normalize` runs once after the type check when you need to trim or canonicalize input:
+`attribute` declares the attribute name and the type the input must have. The build generates the `title` and `body` readers from those declarations; `form.title` works after the build. Every form declares its attributes this way; there is no untyped form. An input key outside the declared attributes is ignored. A missing attribute reads `nil` unless the declaration gives it a default. The form accepts a Hash and raises `ArgumentError` for anything else. `write_attribute` is the only writer; there are no generated setters. `normalize` runs once after the type check when you need to trim, downcase, or otherwise clean up input:
 
 ```ruby
 def normalize
@@ -38,7 +38,7 @@ Declare attributes before `validates` uses them; `validates` checks the names ag
 
 ## Attribute types
 
-`attribute` accepts six types.
+`attribute` accepts seven types.
 
 | Type | Accepted input |
 |---|---|
@@ -48,10 +48,31 @@ Declare attributes before `validates` uses them; `validates` checks the names ag
 | `:time` | a Time |
 | `:hash` | a Hash |
 | `:array` | an Array |
+| `:boolean` | true or false, or the strings `"true"`, `"false"`, `"1"`, `"0"` cast to a boolean |
 
 The type check runs before `normalize`. A value of the wrong type gets its own error, such as `"Count must be an Integer"`, and the attribute's validation rules are skipped. So a wrong type produces one clear error, not a format error from a converted string. A nil value, or a blank String for a non-String type, is treated as missing input: the type check skips it and `presence` reports the required attribute.
 
-The type check runs only for forms that declare `attribute`. A form that declares only `FIELDS` is not checked; its `format` and `length` rules still see `value.to_s`, so a number can pass a string rule. Add `attribute` declarations to enable the type check.
+`default:` fills a field when the input leaves it missing. The value belongs to the declaration, not the input: it must already have the declared type, and `nil` is rejected when the form loads. A field with a default is never nil after `new`, so its generated reader never returns nil.
+
+```ruby
+class TraceQueryForm < Snails::Form
+  attribute :service, :string
+  attribute :limit, :integer, default: 50
+  attribute :include_internal, :boolean, default: false
+end
+
+form = TraceQueryForm.new({})
+form.limit             # => 50
+form.include_internal  # => false
+```
+
+The type check rejects any spelling other than the four above, so `include_internal` needs no extra rule. `numericality` bounds the limit, and the type check rejects a non-integer value before that rule runs:
+
+```ruby
+validates :limit, numericality: { greater_than_or_equal_to: 1, less_than_or_equal_to: 200 }
+```
+
+The type check runs for every form against its declared attribute types; there is no untyped form.
 
 ## The rules
 
@@ -67,7 +88,7 @@ The type check runs only for forms that declare `attribute`. A form that declare
 | `confirmation: true` | — | the `*_confirmation` sibling matches |
 | `validate :method` | `if:`, `unless:` | your own rule, reported with `errors.add` |
 
-`length` takes `minimum:`/`maximum:`/`is:` or one `within:` Range, not both. `is:` is exact. `inclusion` and `exclusion` compare with the collection's own `include?`. For an Array value, every element is checked, which is the collection-field case. `uniqueness` reads `model.find_by` with the column (the attribute name by default) and any `scope:` fields. It doesn't write a lock, so a concurrent insert can still win the race and appear as `Sqlx::RecordNotUnique`.
+`length` takes `minimum:`/`maximum:`/`is:` or one `within:` Range, not both. `is:` is exact. `inclusion` and `exclusion` compare with the collection's own `include?`. For an Array value, every element is checked. `uniqueness` reads `model.find_by` with the column (the attribute name by default) and any `scope:` fields. It doesn't write a lock, so a concurrent insert can still win the race and appear as `Sqlx::RecordNotUnique`.
 
 `numericality` also accepts bare `true` for a number check. A decimal String is read as a number, and `only_integer: true` additionally requires an Integer or an integer String. A form that declares `attribute :integer` already rejects a non-integer, so the rule carries the range there:
 
@@ -81,6 +102,19 @@ A nil value is not a number by default. With `presence`, add `allow_nil: true` t
 `confirmation: true` belongs on the field being confirmed, not on the confirmation field. For `validates :password, confirmation: true`, the form must also declare `password_confirmation`. The rule compares `password` with that sibling.
 
 A custom rule is an instance method that calls `errors.add`. A name that doesn't exist raises on the first `valid?` instead of skipping silently.
+
+A custom rule sees every field, including one that failed its type check. Before a cross-field comparison, call `input_type_valid?(:field)` so the type error stays that field's only message:
+
+```ruby
+validate :min_at_most_max
+
+def min_at_most_max
+  return unless input_type_valid?(:min) && input_type_valid?(:max)
+  return if min.nil? || max.nil?
+
+  errors.add(:min, "must be less than or equal to max") if min > max
+end
+```
 
 ## Options that soften a rule
 
@@ -138,6 +172,20 @@ def create
 end
 ```
 
-The demo app's `render_form_errors` turns `form.errors.full_messages` into `{"errors": [...]}` with a 422 status. The form never touches the database except for `uniqueness`'s read.
+The demo app's `render_form_errors` turns `form.errors.full_messages` into `{"errors": [...]}` with a 422 status: the server received and understood the body, but its content is not acceptable. The built-in rules read the database only for `uniqueness`.
 
-[Requests and Parameters](07-requests-and-parameters.md) covers the params tree the form receives. [Error Handling](20-error-handling.md) covers the status mapping around a failed write.
+A query form that fails validation gets a 400 instead: the query string is part of the URL, so an invalid value makes the request itself malformed.
+
+```ruby
+def index
+  form = TraceQueryForm.new(params)
+  unless form.valid?
+    render(json: { "errors" => form.errors.full_messages }, status: :bad_request)
+    return
+  end
+
+  # Read the rows with the form's fields.
+end
+```
+
+`Snails::Form` never raises on invalid input; the controller renders the status. [Requests and Parameters](07-requests-and-parameters.md) shows the params the form receives. [Error Handling](20-error-handling.md) lists the status for each input error.
