@@ -86,7 +86,7 @@ form.to_h
 # => { title: "Hello", body: "World" }
 ```
 
-A field name that matches a `Snails::Form` instance method would replace that method with its reader, so `attribute` raises an `ArgumentError`. `to_h`, `errors`, and `valid?` are examples. `attributes` is not a form method: a form may declare it as a field, and `form.attributes` then reads that field. Use `to_h` when you need every field.
+`to_h` is a reserved field name. A field with that name would replace the whole-form Hash reader, so `attribute` raises an `ArgumentError`. `attributes` is not a form method: a form may declare it as a field, and `form.attributes` then reads that field. Use `to_h` when you need every field.
 
 ## The rules
 
