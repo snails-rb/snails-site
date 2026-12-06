@@ -22,11 +22,11 @@ end
 
 `resources` expands to five entries — `GET` and `POST` on the collection, `GET`, `PUT`, and `DELETE` on the member. A nested path such as `/posts/:post_id/comments` scopes the child to its parent.
 
-Entries in one list need commas between them. A newline isn't a separator. When two hand-written `get` entries derive the same path helper name (`/posts` and `/posts/:id` both want `posts`), give one a `# as: name` marker:
+Entries in one list need commas between them. A newline isn't a separator. When two hand-written `get` entries derive the same path helper name (`/posts` and `/posts/:id` both want `posts`), give one an `as:` name:
 
 ```ruby
 get("/posts", Api::PostsController, :index),
-get("/posts/:id", Api::PostsController, :show), # as: post
+get("/posts/:id", Api::PostsController, :show, as: :post)
 ```
 
 `resources` takes two more positional arguments: a format and a subset of actions. The subset is an Array, not a keyword:
@@ -35,6 +35,8 @@ get("/posts/:id", Api::PostsController, :show), # as: post
 resources("/devices", Api::DevicesController, :json, [:create, :show])
 # GET /devices, POST /devices, GET /devices/:id
 ```
+
+`resources` also takes a `constraints:` keyword; [Path constraints](#path-constraints) covers it.
 
 An action outside `:index`, `:create`, `:show`, `:update`, and `:destroy` is refused when the route table is built, so a typo can't silently remove a route. The format argument forces the request format for every entry. The common `:json` value matches the API default.
 
@@ -57,6 +59,30 @@ resource("/v1/session", Api::SessionsController, :json, [:show, :create, :destro
 
 An action outside those four is refused when the route table is built, so a typo can't silently remove a route. A nested path keeps its parent segments: `resource("/users/:user_id/profile", ...)` generates `profile_path(user_id)`.
 
+## Path constraints
+
+A `constraints:` hash declares the format of a path parameter. The router checks the captured segment before the controller runs. A segment that does not match the constraint does not match this route, so the framework returns its JSON 404 and the action never runs.
+
+```ruby
+get("/conversations/:id", Api::ConversationsController, :show,
+  constraints: { id: /c_[0-9a-f]{8,32}/ })
+```
+
+A constraint matches the whole segment. `/conversations/c_1234abcd` matches; `/conversations/xxc_1234abcd` and `/conversations/c_1234abcdx` do not. Don't add `\A`, `\z`, `^`, or `$`; the route table refuses a boundary anchor because a constraint always covers the whole segment.
+
+The captured value stays a String. A constraint changes which URLs reach the action, not the type of `params["id"]`. The model's declared integer columns still cast integer ids; see [Requests and Parameters](07-requests-and-parameters.md).
+
+`resources` and `resource` take the same keyword. A constraint applies to every entry that captures the parameter, including a nested resource's parent parameter:
+
+```ruby
+resources("/posts/:post_id/comments", Api::CommentsController, :json,
+  constraints: { post_id: /\d+/, id: /\d+/ })
+```
+
+A constraint that no entry captures raises when the route table is built. For example, `only: [:index]` removes the member entry, so a constraint on `id` has nothing to constrain. A glob (`*path`) spans segments and cannot carry a per-segment constraint.
+
+Constraints do not change path helper names or arguments. A request that matches no route returns 404 before authentication filters run, and a constraint is not an authorization check; keep access control in the controller's filters.
+
 ## Path helpers
 
 `gen/route_helpers.rb` turns the table into literal path methods:
@@ -69,11 +95,11 @@ RouteHelpers.comment_path(42, 7)     # "/posts/42/comments/7"
 RouteHelpers.profile_path            # "/profile"
 ```
 
-A path with a dynamic segment takes one argument per segment. The generator refuses two entries that derive the same path helper name from different patterns and tells you to add a `# as:` marker. A `resources` or `resource` entry can't carry a marker. Name a hand-written entry instead when its path helper name must differ.
+A path with a dynamic segment takes one argument per segment. The generator refuses two entries that derive the same path helper name from different patterns and tells you to give one an `as:` name. `resources` and `resource` take `as:` as the helper base; the member is its singular.
 
 ## Route metadata
 
-`RouteHelpers` only builds paths. When code needs the verb, pattern, controller, or action of a route — a filter, a policy, or an observability tool — read the route table:
+`RouteHelpers` only builds paths. When code needs the verb, pattern, controller, action, or declared name of a route — a filter, a policy, or an observability tool — read the route table:
 
 ```ruby
 Snails::Main.route_table.each do |route|
@@ -81,12 +107,15 @@ Snails::Main.route_table.each do |route|
   route.pattern     # "/posts/:id"
   route.controller  # Api::PostsController
   route.action      # :show
+  route.name        # :post, or nil when the row has no as:
 end
 ```
 
+`route.name` is the `as:` value the row declared. For `resources` and `resource`, it is the base name; the exact collection and member helper names are generated by the path helper generator.
+
 `Snails::Main.routes_for(controller: "Api::PostsController", action: "show")` returns every route declared for that controller and action, in table order. A pair can sit on more than one verb row, so the result is an Array; an unknown pair returns an empty Array.
 
-The route table is read-only. `verb`, `pattern`, `controller`, and `action` are the app-facing fields; the remaining readers are matcher internals, not app API.
+The route table is read-only. `verb`, `pattern`, `controller`, `action`, and `name` are the app-facing fields; the remaining readers are matcher internals, not app API.
 
 ## Write the controller
 
