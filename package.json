@@ -4,9 +4,10 @@
   "type": "module",
   "scripts": {
     "dev": "npm run blog-assets && astro dev",
-    "build": "npm run api && npm run blog-assets && astro build",
+    "build": "npm run api && npm run installer && npm run blog-assets && astro build",
     "api": "bin/build-api",
     "blog-assets": "bin/build-blog-assets",
+    "installer": "bin/fetch-installer",
     "preview": "astro preview",
     "test": "node --test tests/*.test.mjs"
   },

@@ -1,0 +1,35 @@
+#!/bin/bash
+# Fetch the curl installer from the source repository (snails-rb/snails) into public/install.sh.
+#
+#   bin/fetch-installer [path/to/snails]   # copy from a local checkout
+#   bin/fetch-installer                    # fetch the latest main over https
+#
+# public/install.sh is generated: it is ignored and rebuilt before each build,
+# so the site never carries a stale copy of the installer in git. The source
+# of truth stays in the snails repo; the daily refresh rebuild keeps the
+# served copy close to main, and a release that changes install.sh can ask
+# site.yml for a rebuild right away.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEST="$ROOT/public/install.sh"
+REPO="${SNAILS_REPO:-snails-rb/snails}"
+
+cleanup=""
+trap 'rm -rf "${cleanup:-}"' EXIT
+
+if [[ -n ${1:-} ]]; then
+  src="$1/install.sh"
+  [[ -f $src ]] || { echo "[fetch-installer] no install.sh under $1" >&2; exit 1; }
+  echo "[fetch-installer] source $1 (local checkout)"
+else
+  cleanup="$(mktemp -d)"
+  git clone --quiet --depth 1 --filter=blob:none --sparse "https://github.com/$REPO" "$cleanup/snails"
+  git -C "$cleanup/snails" sparse-checkout set --no-cone '/install.sh'
+  src="$cleanup/snails/install.sh"
+  [[ -f $src ]] || { echo "[fetch-installer] no install.sh in the fetched checkout" >&2; exit 1; }
+  echo "[fetch-installer] source $REPO@$(git -C "$cleanup/snails" rev-parse --short HEAD)"
+fi
+
+cp "$src" "$DEST"
+echo "[fetch-installer] public/install.sh ready ($(wc -l < "$DEST" | tr -d ' ') lines)"

@@ -14,7 +14,7 @@ npm run dev          # http://localhost:4211/
 
 `npm run dev` renders the landing page, manual, and blog. It does not render the API documentation; run `npm run api -- path/to/snails` first if you want `/api/` while developing, because the dev server serves whatever is in `public/api/`.
 
-`npm run build` renders the API documentation into `public/api/`, copies blog attachments into `public/blog/`, then builds the site into `dist/`. `npm test` checks the built output.
+`npm run build` renders the API documentation into `public/api/`, fetches the installer into `public/install.sh`, copies blog attachments into `public/blog/`, then builds the site into `dist/`. `npm test` checks the built output.
 
 To see the built site the way the host serves it, run `npm run preview` after a build; it serves `dist/` from the same domain root GitHub Pages uses.
 
@@ -28,6 +28,7 @@ To see the built site the way the host serves it, run `npm run preview` after a 
 | `/blog/<slug>/` | one post | `blog/<slug>/index.md` |
 | `/blog/rss.xml` | RSS feed with the full post body | generated from `blog/` |
 | `/api/` | API documentation | `runtime/` in [`snails-rb/snails`](https://github.com/snails-rb/snails), rendered by YARD |
+| `/install.sh` | curl installer for the CLI | `install.sh` in [`snails-rb/snails`](https://github.com/snails-rb/snails), fetched by `bin/fetch-installer` at build time |
 
 The `/api/` landing page is site-owned (`templates/yard/api-index.md`); the class and method pages are rendered from `runtime/`.
 
@@ -35,7 +36,7 @@ There is no manual landing page: the chapter list is in every chapter's sidebar,
 
 Browser and header assets live in `public/`: `favicon.ico` with its PNG sizes, and `brand/lockup-horizontal-white.svg` for the header lockup.
 
-The site holds the vendored manual and its own blog posts. `runtime/` lives only in the Snails repo — `bin/build-api` fetches it at build time, so the API documentation can never describe an older tree than the one the source has. The manual copy is committed because the chapter list is part of the site's own navigation; refresh it instead of editing it:
+The site holds the vendored manual and its own blog posts. `runtime/` lives only in the Snails repo — `bin/build-api` fetches it at build time, so the API documentation can never describe an older tree than the one the source has. `install.sh` is fetched the same way into `public/install.sh` and is not committed, so `/install.sh` serves the installer as of the latest build. The manual copy is committed because the chapter list is part of the site's own navigation; refresh it instead of editing it:
 
 ```sh
 bin/sync-manual                 # fetch the latest main over https
