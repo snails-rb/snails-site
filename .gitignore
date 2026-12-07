@@ -2,6 +2,7 @@
 dist/
 public/api/
 public/blog/
+public/install.sh
 
 # vendored gems and npm packages
 vendor/bundle/

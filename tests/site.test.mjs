@@ -7,7 +7,9 @@
 //   4. a code block that lost its highlighting, or a colour that escaped the
 //      palette in tokens.css;
 //   5. a blog post with missing front matter, a draft that reached the built
-//      site or feed, or a feed item with a relative link.
+//      site or feed, or a feed item with a relative link;
+//   6. the installer missing from the built site, so the documented install
+//      command 404s.
 //
 // Everything here runs against the build output, so it catches what the site
 // actually emits rather than what the templates look like they do.
@@ -324,17 +326,30 @@ test('the blog pages advertise the feed and carry the post metadata', () => {
   }
 });
 
-test('the landing install command follows the source repository', () => {
-  // The dist repository was retired when releases moved into snails; a copy
-  // button that hands over the old URL installs nothing. The URL is split by
-  // <wbr/> for phone wrapping, so strip the tags before matching.
+test('the landing install command uses the official domain', () => {
+  // The installer is served from snails-rb.org itself (bin/fetch-installer
+  // copies it from snails at build time); handing over the raw GitHub URL
+  // would bypass the official domain. The URL is split by <wbr/> for phone
+  // wrapping, so strip the tags before matching.
   const html = readFileSync(path.join(dist, 'index.html'), 'utf8');
   const text = html.replace(/<[^>]+>/g, '');
   assert.ok(
-    text.includes('raw.githubusercontent.com/snails-rb/snails/main/install.sh'),
-    'the landing page does not install from snails-rb/snails',
+    text.includes('curl -fsSL https://snails-rb.org/install.sh | bash'),
+    'the landing page does not install from snails-rb.org',
+  );
+  assert.ok(
+    !text.includes('raw.githubusercontent.com/snails-rb/snails'),
+    'the landing page still hands over the raw installer URL',
   );
   assert.ok(!text.includes('snails-rb/dist'), 'the landing page still names the retired dist repo');
+});
+
+test('the built site serves the installer at /install.sh', () => {
+  // The documented install command fetches this path, so a dropped build
+  // step would break every new install while the site itself looks fine.
+  const installer = readFileSync(path.join(dist, 'install.sh'), 'utf8');
+  assert.ok(installer.startsWith('#!/bin/bash'), 'dist/install.sh is not the bash installer');
+  assert.ok(installer.includes('SNAILS_HOME'), 'dist/install.sh is not the snails installer');
 });
 
 
