@@ -76,19 +76,34 @@ validates :limit, numericality: { greater_than_or_equal_to: 1, less_than_or_equa
 
 The type check runs for every form against its declared attribute types; there is no untyped form.
 
+## Inherit from a base form
+
+A form can subclass another form. The subclass inherits the base form's fields, defaults, rules, and message scope, ancestors first — declare the shared input contract once on the base:
+
+```ruby
+class ApplicationForm < Snails::Form
+  attribute :account_id, :integer
+  validates :account_id, presence: true
+end
+
+class LogQueryForm < ApplicationForm
+  attribute :limit, :integer, default: 50
+end
+```
+
+`LogQueryForm` accepts `account_id` and `limit`, fills `50` for a missing `limit`, and reports a missing `account_id` before its own rules run. Redeclaring a field in the subclass overrides its type and default and keeps the base declaration's position; redeclaring without `default:` removes the base default. Declaring the same field twice in one form still raises.
+
 ## Read all fields
 
-`attributes` returns every declared field in declaration order, with a Symbol key for each field name. It returns the value the form holds after it reads the input, fills declared defaults, and runs `normalize`, so a missing field is `nil` and a declared default is already filled. Each call returns a new Hash, and the values keep their type. `to_h` returns the same Hash, following Ruby's standard method for converting an object to a Hash.
+`to_h` returns every declared field in declaration order, with a Symbol key for each field name. It returns the value the form holds after it reads the input, fills declared defaults, and runs `normalize`, so a missing field is `nil` and a declared default is already filled. Each call returns a new Hash, and the values keep their type. `to_h` follows Ruby's standard method for converting an object to a Hash.
 
 ```ruby
 form = PostForm.new({ "title" => "Hello", "body" => "World" })
-form.attributes
-# => { title: "Hello", body: "World" }
 form.to_h
 # => { title: "Hello", body: "World" }
 ```
 
-`attributes` and `to_h` are reserved field names. A field with either name would replace that method with its reader, so `attribute` raises an `ArgumentError` for them.
+`to_h` is a reserved field name. A field with that name would replace the whole-form Hash reader, so `attribute` raises an `ArgumentError`. `attributes` is not a form method: a form may declare it as a field, and `form.attributes` then reads that field. Use `to_h` when you need every field.
 
 ## The rules
 
