@@ -608,7 +608,6 @@ article strong {
 
 .front .trail-frame {
   display: block;
-  max-width: 960px;
   margin-top: var(--space-8);
   border: 1px solid var(--line);
   border-radius: var(--radius);
