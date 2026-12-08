@@ -1,67 +1,98 @@
 ---
 title: What a Real App Forced Spinel to Fix
-description: "I built 1.0 around what Spinel refused to compile. Building Trail, a real app on the same stack, dissolved most of those limits. One stayed: compile time."
+description: "In 1.0 every controller had to restate its parent's filters. In 1.6 the declaration on the base class is enough. Three before-and-after pairs, and the one limit that stayed."
 date: 2026-12-09
 author: Rinn
 draft: true
 ---
 
-*Disclosure: I'm the author of Snails, the framework this post is about. The measurements are from my machine, not a lab.*
+*Disclosure: I'm the author of Snails, the framework this post is about. The timings are from my machine, not a lab.*
 
-Changing one test file used to cost me 206 seconds.
+In 1.0, a filter declared on your base controller did nothing for its subclasses. Every controller restated its parent's guards by hand:
 
-Not 206 seconds to run the suite. To get to a test run at all. I'd edit a test, run `bin/test`, and watch Spinel recompile the whole app because the server build's freshness scan counted the test directory as an input. The server binary hadn't changed. The check didn't know that.
+```ruby
+# 1.0: write it in every controller
+class ApplicationController < ActionController::API
+  before_action :authenticate
+end
 
-That number is why this post exists. When I built Snails 1.0, I treated Spinel's refusals as the design constraints and built around them. Then I built Trail, a real observability app on the same stack — [live demo](https://trail-demo.snails-rb.org), [source](https://github.com/snails-rb/trail-demo) — and most of those constraints dissolved. One didn't. This is the story of both.
+class PostsController < ApplicationController
+  before_action :authenticate # and again in every sibling controller
+end
+```
 
-## What 1.0 ruled out
+In 1.6 you delete the restatements. The base declaration is enough:
 
-Spinel compiles a whole Ruby program ahead of time. It types what it can resolve at build time, and it refuses the rest. In 1.0, I took three refusals as laws:
+```ruby
+# 1.6: declare it once
+class PostsController < ApplicationController
+  # :authenticate runs before this controller's own filters
+end
+```
 
-- **Methods from strings at runtime.** `define_method` with a name computed at runtime is refused. A literal array unrolled in a class body works in one narrow form, and the same code inside a method depends on load order. I didn't build on either.
-- **Definitions inside `inherited`.** The hook runs, but defining methods inside it is refused, and it runs before the subclass body — so it can't read the subclass's constants either. A base class that looks at a subclass and generates its readers after the fact is out.
-- **A compiled app rebuilt per target.** There's no library boundary in Spinel today. The test target compiles the app graph again; the server target compiles it again. Two builds, two full analyses.
+That works now because `run_before_filters` walks the controller's ancestor chain, ancestors first, instead of matching the class that registered the filter exactly. Two details matter if you have the old workaround in your codebase. Restating the same filter with the same `only:` and `except:` runs it once, at its first position — your old code keeps working while you clean it up. And there's no `skip_before_action` yet; to turn an inherited filter off in one subclass, you override its method with an empty body. The [routes chapter](https://snails-rb.org/manual/routes-and-controllers/) documents both.
 
-Those three shaped the framework. Models are plain classes with generated column readers because the base class can't invent them at runtime. Queries are written-out SQL because relation chains build method calls at runtime. And `bin/test` compiled the app twice, which is how a one-line test change ended up costing 206 seconds.
+I didn't plan this change. It's in the 1.6.0 release notes (#232) because [Trail](https://trail-demo.snails-rb.org), a real app running on this stack, kept paying for the gap. Spinel compiles the whole program ahead of time, and in 1.0 I treated its refusals as permanent design constraints. Building a real app tested each one. Here's what gave, what replaced it, and what didn't.
 
-Some of that was me, not Spinel. I measured first and designed second, and a few things I documented about inheritance were stronger than what Spinel actually does. I corrected those claims in 1.6 (#228) after measuring. The hook limitations above are the measured version.
+## Forms inherit the same way
 
-## What building Trail demanded
+The same restatement problem sat in forms. In 1.0, a subclass form got none of its parent's contract, so the shared input rules were copied into every child:
 
-Trail is an observability app: logs stream in, a chat answers questions about them with SQL, and every answer links to the trace behind it. Building it kept asking for things 1.0 didn't have.
+```ruby
+# 1.0: copy the base contract into every child form
+class SearchForm < Snails::Form
+  attribute :tenant_id, :integer
+  validates :tenant_id, presence: true
+end
 
-Tracing stopped being a manual chapter and became a subsystem in 1.6 — request, database, and job spans, an OTLP encoder, batched delivery, and log records correlated with the active span. The column readers stopped being hand-written and started coming from a generator that reads `db/schema.sql` at build time and writes plain Ruby into the app tree. Path constraints, inherited form declarations, and inherited `before_action` filters landed because a real app's routes and controllers needed them in the form Rails developers expect.
+class LogSearchForm < SearchForm
+  attribute :tenant_id, :integer       # again
+  validates :tenant_id, presence: true # again
+  attribute :limit, :integer, default: 50
+end
+```
 
-The 1.6.0 release notes list 86 changes since 1.5.0, nine days earlier. That count includes manual rewrites and test splits, so treat it as a pace indicator, not a feature count. The point is the direction: most of what's in there exists because a running app asked for it, not because I drew it on a roadmap.
+In 1.6, fields and validation rules are inherited, ancestors first:
 
-I won't pretend the limits all vanished. The generated readers are still generated — with runtime method creation refused, unfolding them into a file at build time is the only honest option, and generated code I can't hand-edit is a real cost. That trade is its own post.
+```ruby
+class LogSearchForm < SearchForm
+  attribute :limit, :integer, default: 50
+end
+```
 
-## 3 minutes 36 seconds
+`tenant_id` is checked — presence included — before `LogSearchForm`'s own rules run. Redeclaring a field in a subclass overrides its type and default wholesale (dropping `default:` removes the base default) and keeps the base declaration's position, so error order doesn't move. Declaring the same field twice in one form still raises. This matches how `ActiveModel` and Django forms behave, which is the point: the convention you already know is the one that now compiles. Details are in the [forms chapter](https://snails-rb.org/manual/forms/).
 
-The compile-time problem had three separate causes, and only one was mine.
+## Readers you stop writing
 
-First, my server build's freshness scan treated `harness/test` as an input, so a test edit invalidated the server binary. I moved the test target to `test/`, which `spin build` already excludes from the executable's inputs, and dropped the workaround. That part was ours to fix.
+Models lost their runtime-generated attributes too. Active Record defines readers from the schema at boot; Spinel refuses method creation from a runtime name, and refuses definitions inside an `inherited` hook — which also runs before the subclass body, so it can't read the subclass's constants. A base class that inspects each subclass and invents its readers is not a pattern Spinel will compile.
 
-Second, the gate compiled the app twice: once for the server, once for the test bundle. In December I changed the gate to compile one binary that serves as both — it boots as the server under an environment flag and runs the cases against itself. Same local measurements, Trail on the pinned Spinel (`6885b3227`):
+So the readers moved to build time. `snails gen-model-columns` reads `db/schema.sql` and the model files, and writes plain Ruby into your app tree:
 
-| Change | Before | After |
-|---|---|---:|
-| App code edited, then `bin/test` | 3m 36s (server 1m 57s + test bundle 1m 40s) | one compile, 1m 47s–2m 27s |
-| Test file only | 1m 40s test bundle | same, about 1m 40s |
-| Nothing changed (warm cache) | about 13s | same |
+```ruby
+# Generated by `snails gen-model-columns` from db/schema.sql — do not edit.
+def account_id = read_attribute(:account_id)
+def service    = read_attribute(:service)
+# …one endless method per column, checked by `gen-model-columns --check`
+```
 
-The middle row is the one I couldn't fix from my side. Changing only a test still costs about 100 seconds, and roughly 80 of those are Spinel's frontend analysis and code generation over the whole program. The C compile was never the bottleneck; `--incremental` only helps there. My machine, my app sizes — your numbers will move. The shape won't: a whole-program compiler with no shared analysis cache pays the analysis per target.
+No metaprogramming at runtime, no magic to debug through a stack of `define_method`. The cost is visible in the output: generated code you don't edit, and a `--check` mode that fails when the schema and the generated file drift apart. I want to be precise about the trade — the boilerplate didn't disappear, it moved into a file the generator owns. Why that's still a good deal, and how the other generators work, is a separate post.
 
-## What Matz answered on December 7
+## Still refused, still slow
 
-I filed the double-compile problem upstream with measurements and three proposals ([matz/spinel#12787](https://github.com/matz/spinel/issues/12787)). On December 7, Matz replied. Where it stands:
+One limit from 1.0 didn't dissolve, and it's worth being exact about which parts are mine and which are Spinel's.
 
-- **Scoped inputs: done.** `spin build` already left `test/` out of the executable's inputs, and `spin test` will now rebuild only the test binaries whose own inputs changed. It lands with the next batch, so I haven't measured the shipped version yet.
-- **Link the app as a library: no.** Spinel types the whole program at once. An app compiled without the calls the test makes would be typed differently, or not at all. I don't love losing this one, but the typing argument is sound.
-- **Cache the frontend analysis across targets: considering.** It's the right direction, needs saved and reloadable analysis state, and isn't scheduled yet. The planned Fluxpinel interpreter might also let a test run the compiled app with the test itself interpreted. The issue stays open for this proposal.
+Runtime `define_method` with a computed name is still refused. A literal array unrolled in a class body works in one narrow form; inside a method it depends on load order. I don't build on either.
 
-That leaves my loop at roughly 100 seconds for a test-only change until the analysis cache exists. I can live with that for now — it's a third of what it was — but it's the one limit from 1.0 that a real app didn't dissolve, and it's the gate on anything wider I do with Snails next.
+Linking the compiled app as a library for tests won't happen. I proposed it upstream with measurements ([matz/spinel#12787](https://github.com/matz/spinel/issues/12787)), and Matz answered on December 7: Spinel types the whole program at once, so an app compiled without the calls a test makes would be typed differently, or not at all. That reasoning is sound, even though it's the answer I didn't want.
 
-If you compile Ruby ahead of time, measure your edit-to-test loop before you blame your suite. Change one test file, run it, time it. If the number surprises you, check what your build considers an input first. Mine counted the tests as part of the server.
+What remains is compile time for test-only changes. My gate used to compile the app twice — once as a server, once as a test bundle — and a one-line test edit cost 206 seconds because the server build counted the test directory as an input. I fixed my half: the test target moved to `test/`, which `spin build` already excludes, and the gate now compiles one binary that boots as the server and then runs the cases. On Trail, at the pinned Spinel `6885b3227`, an app change went from 3m 36s of compiling to one compile of 1m 47s–2m 27s. Changing only a test still costs about 1m 40s, roughly 80 seconds of it frontend analysis. Those are my machine and my app sizes; yours will differ.
 
-When the analysis cache lands, I'll measure again and write the sequel. The 1.6.0 notes are at [snails-rb/snails](https://github.com/snails-rb/snails/releases/tag/v1.6.0), and [Trail](https://trail-demo.snails-rb.org) is still running on the same stack the measurements came from — same app that cost me 206 seconds to change one test.
+Scoped inputs for `spin test` are done upstream and land with the next batch — I haven't measured the shipped version. Caching the frontend analysis across targets is the right direction, isn't scheduled yet, and the issue stays open for it.
+
+## What to check in your app
+
+If you run a Rails-shaped codebase, look for the restatements: `before_action` lines repeated in every controller, form fields copied into each subclass form, reader methods maintained by hand next to a schema. In 1.6 each of those is a deletion — and if you delete nothing, the duplicate filter still runs once.
+
+And time one test-only change, edit to green. If the number surprises you, I'd check what your build counts as an input before I blamed the test suite. Mine counted the tests as part of the server.
+
+Trail is still running on this stack at [trail-demo.snails-rb.org](https://trail-demo.snails-rb.org) — the app whose logs, chat, and traces produced most of these changes. The full list is in the [1.6.0 release notes](https://github.com/snails-rb/snails/releases/tag/v1.6.0). When the analysis cache lands upstream, I'll measure the sequel.
