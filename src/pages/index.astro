@@ -106,6 +106,56 @@ const startup = { snails: '9 ms', railsDefault: '1.0 s' };
       </div>
     </section>
 
+    <section class="trail" aria-labelledby="trail-title">
+      <p class="eyebrow">Live demo</p>
+      <h2 id="trail-title">Live logs, chat analysis, and traces</h2>
+      <p class="section-lede">
+        Open a running snails app. Its logs stream in live, the chat answers questions about
+        those logs with the SQL it ran, and every answer links to the trace behind it. No account
+        needed — the synthetic demo traffic is labeled on the page.
+      </p>
+
+      <ul class="trail-stack" aria-label="Demo stack">
+        <li>SQLite job queue</li>
+        <li>JWT cookie session</li>
+        <li>OTLP traces</li>
+        <li>Read-only SQL</li>
+        <li>React UI</li>
+      </ul>
+
+      <a
+        class="trail-frame"
+        href="https://trail-demo.snails-rb.org"
+        aria-label="Open the live Trail demo"
+      >
+        <video
+          autoplay
+          muted
+          loop
+          playsinline
+          aria-hidden="true"
+          tabindex="-1"
+          poster="/demo/logs-answered-desktop.webp"
+        >
+          <source src="/demo/demo-flow-site.webm" type="video/webm" />
+        </video>
+        <picture>
+          <source media="(max-width: 639px)" srcset="/demo/logs-mobile.webp" />
+          <img
+            class="trail-poster"
+            src="/demo/logs-answered-desktop.webp"
+            alt="Trail live logs beside a chat answer showing its SQL and trace card"
+            loading="lazy"
+          />
+        </picture>
+      </a>
+
+      <div class="hero-actions">
+        <a class="button primary" href="https://trail-demo.snails-rb.org">Open the live demo</a>
+        <a class="button quiet" href="https://github.com/snails-rb/trail-demo">View the source ↗</a>
+      </div>
+    </section>
+
     <section class="features" aria-labelledby="features-title">
       <p class="eyebrow">Design</p>
       <h2 id="features-title">Why Snails</h2>
