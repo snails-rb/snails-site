@@ -3,7 +3,6 @@ title: "Snails 1.6: declare it once, inherit it everywhere"
 description: "Filters and forms declared on a base class now inherit to subclasses, forms type-check input before validation rules run, and model readers are generated from the schema. Four breaking changes included — here's what to fix on upgrade."
 date: 2026-12-10
 author: Rinn
-draft: true
 ---
 
 *Disclosure: I'm the author of Snails. This post covers the 1.6.0 release and what breaks when you upgrade.*
