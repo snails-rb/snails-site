@@ -1,12 +1,18 @@
 ---
-title: "Snails 1.6: declare it once"
-description: "Filters and forms now inherit from the base class, forms check types before rules run, and model readers come from the schema. Plus the four breaking changes to make on upgrade."
+title: "Snails 1.6: declare it once, inherit it everywhere"
+description: "Base-class filters and forms now inherit to subclasses, forms type-check input before validation rules run, and model readers are generated from the schema — plus the four breaking changes to make when you upgrade."
 date: 2026-12-10
 author: Rinn
 draft: true
 ---
 
 *Disclosure: I'm the author of Snails. This post covers the 1.6.0 release and what breaks when you upgrade.*
+
+Snails 1.6.0 is out. The headline change is boring in the best way: things you declare on a base class now work the way Rails taught you to expect. Filters declared on `ApplicationController` run for every subclass, forms inherit their parent's fields and rules, and you declare a shared contract once instead of copying it into every child. Forms also gained real types — input is checked against the declared type before your validation rules run — and model readers are generated from the schema instead of hand-written.
+
+These changes came out of running production apps and the [Trail demo](https://trail-demo.snails-rb.org) on this stack. Trail runs 1.6.0 today: logs streaming in, a chat answering questions about them with SQL, and every answer linked to the trace behind it. The breaking changes are at the end; grep your app for `FIELDS` and `config/dev.env` before you sync.
+
+## Declare the guard once
 
 In 1.0, a filter declared on your base controller did nothing for its subclasses. Every controller restated its parent's guards by hand:
 
@@ -44,7 +50,7 @@ class LogQueryForm < ApplicationForm
 end
 ```
 
-`LogQueryForm` accepts `account_id` and `limit`, fills `50` for a missing `limit`, and reports a missing `account_id` before its own rules run. Redeclaring a field in the subclass overrides its type and default and keeps the base declaration's position; redeclaring without `default:` removes the base default. Declaring a shared contract once on the base form is the change; keeping error order stable when you override is the detail that makes it safe.
+`LogQueryForm` accepts `account_id` and `limit`, fills `50` for a missing `limit`, and reports a missing `account_id` before its own rules run. Redeclaring a field in the subclass overrides its type and default and keeps the base declaration's position; redeclaring without `default:` removes the base default. You declare the shared contract once, on the base form. Overriding a field keeps its original position, so error order doesn't shift.
 
 ## Forms check types before rules run
 
@@ -88,7 +94,7 @@ def email = row["email"]
 def created_at = row["created_at"]
 ```
 
-A model's own method overrides the generated reader, boolean columns are a declared type override, and NULL stays nil when read back. A `--check` mode fails when the schema and the generated file drift apart. I'll be plain about the cost: generated code you don't edit. That trade gets its own post.
+A model's own method overrides the generated reader, boolean columns are a declared type override, and NULL stays nil when read back. A `--check` mode fails when the schema and the generated file drift apart. One cost is worth naming upfront: generated code you don't edit. That trade gets its own post.
 
 ## Routes and params
 
@@ -116,7 +122,7 @@ Snails.tracer.transport = Snails::Tracer::OTLPTransport.new(
 
 The endpoint is your collector's base URL (the transport appends `v1/traces`), and the token goes in the `Authorization: Bearer` header. Both values belong in the environment, never in committed configuration. With a transport set, every request, database query, and job enqueue and run produces a span with no app code, inbound `traceparent` headers continue the caller's trace, and a log line written inside a span carries the same trace and span ids. If span delivery fails, you get a local log line and the request still succeeds. Wrap your own work in `Snails.tracer.in_span` when you want a span the framework can't see. The [tracing chapter](https://snails-rb.org/manual/tracing/) has the sampler rules and the job-linking modes.
 
-## Also in 1.6
+## Settings checks and the test gate
 
 `Snails::Application` settings checks run through an optional `validate_settings!` hook that apps override without calling `super`. The test gate also got faster — it compiles only the selected case files in `test-runtime`, and builds one server-and-test binary. The compile-time story behind that gate is a separate post.
 
@@ -141,6 +147,4 @@ snails sync
 | Test target moved from `harness/` to `<app_root>/test/` | Sync the scaffold to seed the new layout |
 | Base-controller filters now run on subclasses | Restatements are harmless (they run once); override with an empty method body to opt one subclass out |
 
-Trail, the demo app at [trail-demo.snails-rb.org](https://trail-demo.snails-rb.org), runs on 1.6.0 today — logs streaming, chat answering with SQL, and every answer linked to its trace. If you're upgrading, grep your app for `FIELDS` and `config/dev.env` first; those two are the changes that will stop a build cold.
-
-The full [1.6.0 release notes](https://github.com/snails-rb/snails/releases/tag/v1.6.0) list every change since 1.5.0.
+Start with `FIELDS` and `config/dev.env` — those are the two that will fail your build first. The full [1.6.0 release notes](https://github.com/snails-rb/snails/releases/tag/v1.6.0) list every change since 1.5.0.
