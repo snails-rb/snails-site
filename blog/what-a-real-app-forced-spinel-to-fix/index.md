@@ -1,6 +1,6 @@
 ---
 title: What a Demo App on the Latest Spinel Forced to Change
-description: "Apps I run in production were already on Snails. Then I pointed the latest Spinel at a demo app and retested every assumption from 1.0. Most had expired. Compile time hadn't."
+description: "Apps I run in production were already on Snails. Then I pointed the latest Spinel at a demo app and retested the assumptions from 1.0. Most had expired. Compile time hadn't."
 date: 2026-12-09
 author: Rinn
 draft: true
@@ -18,7 +18,7 @@ Apps I run in production were already on Snails by then. [Trail](https://trail-d
 
 ## What 1.0 ruled out
 
-Spinel compiles a whole Ruby program ahead of time and refuses what it can't resolve at build time. In 1.0, I took four refusals as laws and designed around each.
+Spinel compiles a whole Ruby program ahead of time and refuses what it can't resolve at build time. In 1.0, I took four refusals as laws and designed around each. Two were Spinel's. The other two — filters and forms that didn't inherit — were Snails' own dispatch and declaration limits, and from inside the framework they looked identical. The distinction matters in what happened next.
 
 **Filters didn't inherit.** A `before_action` on your base controller simply didn't run for subclasses — 1.0 matched the class that registered the filter by exact name. So every controller carried its parent's guards in its own class body, and a new controller meant remembering to copy them:
 
@@ -29,11 +29,20 @@ class PostsController < ApplicationController
 end
 ```
 
-**Forms didn't inherit either.** A subclass form got none of its parent's fields or rules. The shared input contract was copied into each child form and kept in sync by hand — the same `attribute` and `validates` lines, in every form that extended a base.
+**Forms didn't inherit either.** A subclass form got none of its parent's fields or rules. The shared input contract was copied into each child form and kept in sync by hand:
+
+```ruby
+# 1.0: the base contract, copied into the child
+class LogSearchForm < SearchForm
+  attribute :tenant_id, :integer
+  validates :tenant_id, presence: true
+  attribute :limit, :integer, default: 50
+end
+```
 
 **Methods couldn't be invented at runtime.** `define_method` with a name computed at runtime is refused. A literal array unrolled in a class body works in one narrow form; the same code inside a method depends on load order. Definitions inside an `inherited` hook are refused too, and the hook runs before the subclass body, so it can't read the subclass's constants. A base class that looks at each subclass and generates its readers after the fact — the standard Active Record shape — is not a program Spinel will compile.
 
-**The app compiled twice per test run.** There's no library boundary to link a compiled app into a test target. Server target, test target, two full analyses. That's the 206 seconds: my freshness scan made it worse, but the double compile was underneath, waiting.
+**The app compiled twice per test run.** There's no library boundary to link a compiled app into a test target. Server target, test target, two full analyses. Keep the causes apart: the 206 seconds above is the freshness scan's fault, a test-only edit invalidating the server. The double compile underneath is a different cost, and it lands when the app code changes — both targets rebuild the same graph.
 
 Those four shaped the framework. Plain-class models with hand-maintained readers. Written-out SQL instead of relation chains that build method calls at runtime. Restated filters. And a test loop slow enough to change how I worked.
 
@@ -59,7 +68,7 @@ Two of my three causes were mine to fix, and I did. Tests moved to `test/`, whic
 
 | Change | Before | After |
 |---|---|---:|
-| App code edited, then `bin/test` | 3m 36s (server 1m 57s + test bundle 1m 40s) | one compile, 1m 47s–2m 27s |
+| App code edited, then `bin/test` | 3m 36s (server 1m 57s + test bundle 1m 40s) | one compile, 1m 47s–2m 27s across runs |
 | Test file only | 1m 40s test bundle | same, about 1m 40s |
 | Nothing changed (warm cache) | about 13s | same |
 
@@ -71,7 +80,7 @@ I filed the rest upstream with these measurements ([matz/spinel#12787](https://g
 - **Link the compiled app as a library: no.** Spinel types the whole program at once, so an app compiled without the calls a test makes would be typed differently, or not at all. I proposed that shortcut; the typing argument against it is sound.
 - **Cache the frontend analysis across targets: considering, not scheduled.** It's the right direction, it needs saved and reloadable analysis state, and the issue stays open for it. The planned Fluxpinel interpreter might also let a test run the compiled app with the test itself interpreted.
 
-So my loop today is about 100 seconds for a test-only change — a third of what it was, and the one 1.0 assumption still standing, because this one isn't mine to fix.
+So my loop today is about 100 seconds for a test-only change — half the 206 seconds I opened with — and the one 1.0 assumption still standing, because this one isn't mine to fix.
 
 If you compile Ruby ahead of time, measure your own loop before you blame your suite: change one test file, run it, time it. Then check what your build counts as an input. Mine counted the tests as part of the server.
 
