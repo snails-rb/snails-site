@@ -90,9 +90,35 @@ def created_at = row["created_at"]
 
 A model's own method overrides the generated reader, boolean columns are a declared type override, and NULL stays nil when read back. A `--check` mode fails when the schema and the generated file drift apart. I'll be plain about the cost: generated code you don't edit. That trade gets its own post.
 
+## Routes and params
+
+A `constraints:` hash declares the format of a path parameter. The router checks the captured segment before the controller runs, and a segment that doesn't match doesn't match the route — you get the JSON 404 and the action never runs:
+
+```ruby
+get("/conversations/:id", Api::ConversationsController, :show,
+  constraints: { id: /c_[0-9a-f]{8,32}/ })
+```
+
+A constraint matches the whole segment, so boundary anchors (`\A`, `\z`) are refused at the route table. Constraints don't change path helper names or arguments, and they aren't an authorization check — a non-matching request returns 404 before your authentication filters run. When two entries would derive the same helper name, give one an explicit `as:` name, and `Snails::Main.routes_for(controller:, action:)` returns the route rows for a controller and action in table order.
+
+`params` is now an `ActionController::Parameters` object, and JSON bodies keep their scalar types: a JSON number stays an Integer or Float in `params`, while query string, form data, and path segments arrive as Strings. That's what makes the form type check above behave differently for JSON and form submissions. The [routes chapter](https://snails-rb.org/manual/routes-and-controllers/) and the [requests chapter](https://snails-rb.org/manual/requests-and-parameters/) cover both.
+
+## Tracing is built in, off by default
+
+The framework creates request, database, and job spans automatically and exports them as OTLP over HTTP JSON — but only once your app configures a transport. Until then tracing is off and the request and job paths are unchanged. Turning it on is one setting in `config/environment.rb`:
+
+```ruby
+Snails.tracer.transport = Snails::Tracer::OTLPTransport.new(
+  endpoint: ENV.fetch("OTLP_ENDPOINT"),
+  token: ENV.fetch("OTLP_TOKEN")
+)
+```
+
+The endpoint is your collector's base URL (the transport appends `v1/traces`), and the token goes in the `Authorization: Bearer` header. Both values belong in the environment, never in committed configuration. With a transport set, every request, database query, and job enqueue and run produces a span with no app code, inbound `traceparent` headers continue the caller's trace, and a log line written inside a span carries the same trace and span ids. If span delivery fails, you get a local log line and the request still succeeds. Wrap your own work in `Snails.tracer.in_span` when you want a span the framework can't see. The [tracing chapter](https://snails-rb.org/manual/tracing/) has the sampler rules and the job-linking modes.
+
 ## Also in 1.6
 
-Tracing is built into the core now: request, database, and job spans, trace context propagated to outbound HTTP, log records correlated with the active span, and batched OTLP delivery. Routes take path constraints and explicit `as:` names for helpers, `params` keeps JSON scalar types instead of stringifying them, and `Snails::Application` settings checks run through a `validate_settings!` hook you override without calling `super`. The test gate also got faster — it compiles only the selected case files in `test-runtime`. The [tracing chapter](https://snails-rb.org/manual/tracing/) covers what the tracer records, and the compile-time story behind the test gate is a separate post.
+`Snails::Application` settings checks run through an optional `validate_settings!` hook that apps override without calling `super`. The test gate also got faster — it compiles only the selected case files in `test-runtime`, and builds one server-and-test binary. The compile-time story behind that gate is a separate post.
 
 ## Upgrading
 
