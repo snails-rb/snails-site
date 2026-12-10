@@ -7,7 +7,7 @@ author: Rinn
 
 *Disclosure: I'm the author of Snails. This post covers the 1.6.0 release and what breaks when you upgrade.*
 
-[Snails](https://github.com/snails-rb/snails) is an API framework for Ruby that keeps Rails conventions and compiles the app, the framework, and the server with [Spinel](https://github.com/matz/spinel) into one native binary. Snails 1.6 is out. Two changes matter most: filters on a base controller and fields on a base form are now inherited by subclasses, and form fields are type-checked before validations run. The rest is smaller: generated model readers, route constraints, JSON-typed params, and built-in tracing. Four changes break on upgrade. The table at the end has the fix for each.
+[Snails](https://github.com/snails-rb/snails) is a Rails-like framework for API-only Ruby apps. It keeps the Rails conventions, drops the Ruby runtime, and compiles the app, the framework, and the HTTP server into one native binary with [Spinel](https://github.com/matz/spinel). Snails 1.6 is out. Two changes matter most: filters on a base controller and fields on a base form are now inherited by subclasses, and form fields are type-checked before validations run. The rest is smaller: generated model readers, route constraints, JSON-typed params, and built-in tracing. Four changes break on upgrade. The table at the end has the fix for each.
 
 I built 1.6 while running a production app and the [Trail demo](https://trail-demo.snails-rb.org) on Snails. Trail runs on 1.6: logs stream in, a chat agent answers questions about them and shows the SQL and the trace behind each answer. The breaking changes are at the end — start by grepping for `FIELDS` and `config/dev.env`.
 
