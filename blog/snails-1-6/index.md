@@ -1,22 +1,24 @@
 ---
-title: "Snails 1.6: declare it once, inherit it everywhere"
-description: "Filters and forms declared on a base class now inherit to subclasses, forms type-check input before validation rules run, and model readers are generated from the schema. Four breaking changes included — here's what to fix on upgrade."
+title: "Snails 1.6: inherited filters, typed forms, built-in tracing"
+description: "Filters and forms declared on a base class are now inherited by subclasses. Form fields are type-checked before validations run, and model readers are generated from the schema. Four breaking changes, with the fix for each."
 date: 2026-12-10
 author: Rinn
 ---
 
 *Disclosure: I'm the author of Snails. This post covers the 1.6.0 release and what breaks when you upgrade.*
 
-Snails 1.6.0 is out. Most of it is the framework behaving the way Rails code already expects: a filter on `ApplicationController` runs in subclasses, a form inherits its parent's fields and rules, and you declare the shared parts once. Forms now have types, model readers are generated from the schema, and tracing is part of the core — off until you configure it, more on that below.
+[Snails](https://github.com/snails-rb/snails) is an API framework for Ruby that keeps Rails conventions and compiles the app, the framework, and the server with [Spinel](https://github.com/matz/spinel) into one native binary. Snails 1.6 is out. Two changes matter most: filters on a base controller and fields on a base form are now inherited by subclasses, and form fields are type-checked before validations run. The rest is smaller: generated model readers, route constraints, JSON-typed params, and built-in tracing. Four changes break on upgrade. The table at the end has the fix for each.
 
-That work came from running production apps and the [Trail demo](https://trail-demo.snails-rb.org) on this stack. Trail is live and runs 1.6.0: logs stream in, a chat answers questions about them in SQL, and every answer links to the trace behind it. The breaking changes are at the end — start by grepping for `FIELDS` and `config/dev.env`.
+I built 1.6 while running a production app and the [Trail demo](https://trail-demo.snails-rb.org) on Snails. Trail runs on 1.6: logs stream in, a chat agent answers questions about them and shows the SQL and the trace behind each answer. The breaking changes are at the end — start by grepping for `FIELDS` and `config/dev.env`.
 
-## Declare the guard once
+## Declarations inherit
 
-In 1.0, a filter on your base controller didn't run in subclasses. You had to restate your parent's guards in every controller:
+### Filters on the base controller
+
+Until 1.6, a filter on your base controller didn't run for subclasses. You had to repeat the declaration in every controller:
 
 ```ruby
-# 1.0: write it in every controller
+# 1.5 and earlier: write it in every controller
 class ApplicationController < ActionController::API
   before_action :authenticate
 end
@@ -34,9 +36,9 @@ class PostsController < ApplicationController
 end
 ```
 
-Registration is inherited now, ancestors first. Old restatements still work: declaring the same filter in a subclass with the same `only:` and `except:` doesn't run it twice. There's no `skip_before_action` yet. To opt one subclass out, override the filter method with an empty body. The [routes chapter](https://snails-rb.org/manual/routes-and-controllers/) covers the ordering rules.
+Filters are inherited now, ancestors first. Repeating the declaration still works: declaring the same filter in a subclass with the same `only:` and `except:` doesn't run it twice. There's no `skip_before_action` yet. To skip it in one subclass, override the filter method with an empty body. The [routes chapter](https://snails-rb.org/manual/routes-and-controllers/) covers the order filters run in.
 
-## Forms inherit the same way
+### Forms inherit the same way
 
 ```ruby
 class ApplicationForm < Snails::Form
@@ -49,11 +51,13 @@ class LogQueryForm < ApplicationForm
 end
 ```
 
-`LogQueryForm` inherits `account_id`, fills `limit` with 50 when it's missing, and reports a missing `account_id` before its own rules run. If a subclass redeclares a field, the new type and default replace the parent's, but the field keeps its original position — and redeclaring without `default:` removes the parent's default entirely. You declare the shared contract once, on the base form, and overriding a field doesn't move it in the error list.
+`LogQueryForm` inherits `account_id` and fills `limit` with 50 when it's missing. The base form's validations run first, so the missing `account_id` error comes before any error from the subclass's validations. If a subclass redeclares a field, the new type and default replace the parent's, but the field keeps its place in the declaration order. Redeclaring it without `default:` removes the parent's default entirely. You declare the shared contract once, on the base form, and overriding a field doesn't move it in the error list.
 
-## Forms check types before rules run
+## Input gets a type
 
-Forms changed the most in 1.6. Before, a form listed its field names and every rule coped with whatever type the input happened to be:
+### Form fields get types
+
+Forms changed the most in 1.6. Form fields now have types. Before, a form listed its field names, and each validation had to cope with whatever type the input happened to be:
 
 ```ruby
 # 1.5 and earlier
@@ -77,15 +81,23 @@ class PostForm < Snails::Form
 end
 ```
 
-The type check runs first. If a value has the wrong type, you get one error for that field (`"Count must be an Integer"`) and its rules don't run. No format error from a string somebody already converted. Seven types are supported: `:string`, `:integer`, `:float`, `:time`, `:hash`, `:array`, and `:boolean`.
+The type check runs first. If a value has the wrong type, you get an error for that field (`"Count must be an Integer"`), and that field's validations are skipped. A wrong type gets one clear error, not a format error from a converted string. Seven types are supported: `:string`, `:integer`, `:float`, `:time`, `:hash`, `:array`, and `:boolean`.
 
-Only a few string spellings are cast. An `:integer` field accepts an Integer or a strict decimal string such as `"42"` or `"-7"`. A `:float` accepts an Integer, a Float, or a numeric string. A `:boolean` accepts true/false and `"true"`, `"false"`, `"1"`, `"0"`. A `:string` field doesn't convert anything: send a JSON number and you get a type error; send form data and it arrives as a String, so it passes. Nil — or a blank string for a non-string type — counts as missing, so `presence` reports it. A `default:` has to already be the declared type; `nil` defaults are rejected when the form class loads.
+Only a few string forms are cast. An `:integer` field accepts an Integer or a strict decimal string such as `"42"` or `"-7"`. A `:float` accepts an Integer, a Float, or a numeric string. A `:boolean` accepts true/false and `"true"`, `"false"`, `"1"`, `"0"`. A `:string` field doesn't convert anything: send a JSON number and you get a type error. Send form data and it arrives as a String, so it passes. Nil counts as missing, and so does a blank string for a non-string type. `presence` reports either one. A `default:` must already be the declared type. `nil` defaults are rejected when the form class loads.
 
-Two things to change in your forms. The untyped `FIELDS` declaration is gone — switch to `attribute` declarations. And `Form#attributes` is gone: use `to_h` to get every field as a hash. (`attributes` is now free to use as a field name.) The [forms chapter](https://snails-rb.org/manual/forms/) has the full type table and the rule-by-rule details.
+Two things to change in your forms. The untyped `FIELDS` declaration is gone — switch to `attribute` declarations. And `Form#attributes` is gone: use `to_h` to get every field as a hash (you can now name a field `attributes`). The [forms chapter](https://snails-rb.org/manual/forms/) has the full type table and the validation details.
 
-## Readers come from the schema
+### Params keep JSON types
 
-Model readers are generated now. Spinel won't define methods from a runtime name, so the generator does it at build time: `snails gen-model-columns` reads `db/schema.sql` and writes plain Ruby files into your app:
+`params` is an `ActionController::Parameters` now, with the strong-parameters reads: `require` and `permit` work as in Rails, while `expect` reads one scalar and refuses a nested value. Keys are strings: `params["id"]`, not `params[:id]`. JSON bodies keep their JSON types: a JSON number stays an Integer or Float, while query strings, form fields, and path segments are still Strings. That's why the same form field can pass as a form post and fail as JSON — see the `:string` type above. The [requests chapter](https://snails-rb.org/manual/requests-and-parameters/) covers the details.
+
+## Smaller changes
+
+The rest of 1.6 is smaller. The manual chapters and the follow-up posts own the details.
+
+### Model readers come from the schema
+
+Model readers are generated now. A reader is a plain method that reads a column. Spinel can't define methods at runtime from a name, so the generator does it at build time: `snails gen-model-columns` reads `db/schema.sql` and writes plain Ruby files into `gen/`:
 
 ```ruby
 # generated from db/schema.sql — do not edit
@@ -93,24 +105,22 @@ def email = row["email"]
 def created_at = row["created_at"]
 ```
 
-Your model's own method wins over the generated one. Boolean columns are a type override you declare yourself, and NULL reads back as nil. Run the generator with `--check` and it fails when the schema and the generated file drift apart. One cost is worth naming upfront: you don't edit the generated file. That trade-off gets its own post.
+Your model's own method wins over the generated one. Boolean columns are a type override you declare yourself. A NULL reads back as nil. `--check` fails when the schema and the generated file drift apart. The cost: you don't edit the generated file. The next run overwrites it. That trade-off gets its own post.
 
-## Routes and params
+### Route constraints
 
-Routes can constrain path parameters. The router checks the captured segment before dispatch; if it doesn't match, the route doesn't match, the action never runs, and you get a 404:
+Routes can constrain path parameters. The router checks the captured segment before dispatch. If the segment fails the constraint, the route doesn't match. The action never runs, and you get a 404:
 
 ```ruby
 get("/conversations/:id", Api::ConversationsController, :show,
   constraints: { id: /c_[0-9a-f]{8,32}/ })
 ```
 
-A constraint has to match the whole segment, which is why boundary anchors (`\A`, `\z`) are rejected when the route table builds. Constraints don't rename helpers or change their arguments. They aren't authorization either: a request that misses the constraint gets a 404 before your authentication filters even run. If two routes would generate the same helper name, set one explicitly with `as:`. And `Snails::Main.routes_for(controller:, action:)` lists the route rows for a controller and action, in table order.
+A constraint has to match the whole segment, which is why boundary anchors (`\A`, `\z`) are rejected when the route table builds. Adding a constraint doesn't rename the helper or change its arguments. Constraints aren't authorization either: a request that misses one gets a 404 before your authentication filters even run. If two routes would generate the same helper name, set one explicitly with `as:`.
 
-`params` is an `ActionController::Parameters` now, and JSON bodies keep their native types: a JSON number stays an Integer or Float, while query strings, form fields, and path segments are still Strings. That's why the same form field can pass from a form post and fail from JSON — see the `:string` rule above. The [routes chapter](https://snails-rb.org/manual/routes-and-controllers/) and the [requests chapter](https://snails-rb.org/manual/requests-and-parameters/) cover both.
+### Tracing
 
-## Tracing: built in, off by default
-
-Snails creates spans for requests, database calls, and jobs by itself, and ships them to your collector as OTLP over HTTP. None of that runs until you set a transport — tracing is off by default, so your request and job paths don't change. Turning it on is one setting in `config/environment.rb`:
+Tracing is built into the framework and off by default. Snails creates spans for requests, database calls, and jobs on its own, and ships them to your collector as OTLP over HTTP. None of that happens until you set a transport, so your request and job paths don't change. Turning it on takes one setting in `config/environment.rb`:
 
 ```ruby
 Snails.tracer.transport = Snails::Tracer::OTLPTransport.new(
@@ -119,11 +129,15 @@ Snails.tracer.transport = Snails::Tracer::OTLPTransport.new(
 )
 ```
 
-The endpoint is your collector's base URL — the transport appends `v1/traces` — and the token becomes the `Authorization: Bearer` header. Keep both in the environment, not in committed code. Once the transport is set, spans appear with no code from you: one per request, one per query or write, one for each job enqueue and run. An inbound `traceparent` header continues the caller's trace, and log lines written inside a span carry the span's `trace_id` and `span_id`. If delivery fails, the span is dropped with a local log line; your request still succeeds. For work the framework can't see, wrap it in `Snails.tracer.in_span(...)` yourself. Sampler settings and job-linking modes are in the [tracing chapter](https://snails-rb.org/manual/tracing/).
+The endpoint is your collector's base URL — the transport appends `v1/traces` — and the token becomes the `Authorization: Bearer` header. Keep both in the environment, not in committed code. Once the transport is set, spans appear with no code from you: one per request, one per query or write, one for each job enqueue and run. An inbound `traceparent` header continues the caller's trace, and log lines written inside a span carry the span's `trace_id` and `span_id`. If delivery fails, the span is dropped, and a line is logged locally. Your request still succeeds. For work the framework can't see, wrap it in `Snails.tracer.in_span(...)` yourself. Sampler settings and how job runs link to the enqueue are in the [tracing chapter](https://snails-rb.org/manual/tracing/).
 
-## Settings checks and the test gate
+### Settings checks
 
-Settings checks moved to a hook: override `validate_settings!` on `Snails::Application` and you don't call `super` — your method replaces the default. The test gate is faster too: `test-runtime` compiles only the case files you selected, and the gate builds a single binary that serves as both server and test runner. How that gate works, and what a test-only edit still costs, is a separate post.
+1.6 adds a settings-check hook: override `validate_settings!` on `Snails::Application`. Snails never calls it. Call it from your own startup path. The base method does nothing, so don't call `super`.
+
+### The test gate
+
+The test gate — the check that builds the app and runs its test suite — is faster: `test-runtime` compiles only the case files you pass, and the gate builds one binary that serves as both server and test runner. The gate gets its own post, including what a test-only edit still costs.
 
 ## Upgrading
 
@@ -141,9 +155,11 @@ snails sync
 
 | Change | What to do |
 |---|---|
-| Forms: the untyped `FIELDS` declaration is removed | Switch to `attribute :name, :type` declarations; use `to_h`, not `attributes` |
+| Forms: the untyped `FIELDS` declaration is removed | Switch to `attribute :name, :type` declarations. Use `to_h`, not `attributes` |
 | `config/dev.env` is no longer read | Move it to `<app_root>/.env.development` |
-| Test target moved from `harness/` to `<app_root>/test/` | Sync the scaffold to seed the new layout |
-| Base-controller filters now run on subclasses | Restatements are harmless (they run once); override with an empty method body to opt one subclass out |
+| Test target moved from `harness/` to `<app_root>/test/` | Run `snails sync` to create the new layout, then move the test files |
+| Base-controller filters now run for subclasses | An exact duplicate (same `only:` and `except:`) runs once, so leaving it is harmless. To skip it in one subclass, override the method with an empty body. |
 
-Fix `FIELDS` and `config/dev.env` first — they're the two that stop the build outright. The full [1.6.0 release notes](https://github.com/snails-rb/snails/releases/tag/v1.6.0) list every change since 1.5.0.
+Fix `FIELDS` first. A form whose fields are only declared by `FIELDS` fails to load. A leftover `harness/` directory stops the dev server, and `config/dev.env` is no longer read. The full [1.6.0 release notes](https://github.com/snails-rb/snails/releases/tag/v1.6.0) list every change since 1.5.0.
+
+If you're on 1.5, run `snails pins check`, then fix `FIELDS`. The table above covers the rest. If you're evaluating Snails, the Trail demo runs on 1.6 and shows the tracing and query path in one place. If the upgrade breaks something the table doesn't cover, open an issue with the form or route that failed.
