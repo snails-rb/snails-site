@@ -1,28 +1,22 @@
 ---
-title: "Building a demo that watches itself"
-description: "Trail is a small Snails app built to observe itself. What the framework owns, what the app owns, and where the boundary sits — session auth, read-only SQL, trace storage, and a demo driver that keeps the streams alive."
+title: "Building a demo that watches itself with Snails"
+description: "A small Snails app that answers questions about its own logs — session auth the app owns, generated SQL run read-only, traces stored as rows, and a driver that keeps the demo alive. Built step by step."
 date: 2026-12-10
 author: Rinn
 draft: true
 ---
 
-*Disclosure: I'm the author of Snails and of Trail, the demo app this post is about.*
+*Disclosure: I'm the author of Snails and of Trail, the demo built in this post.*
 
-Trail is the public Snails demo at [trail-demo.snails-rb.org](https://trail-demo.snails-rb.org). It is a small chat-plus-SQL app: you ask a question about the app's own logs, a query agent writes SQL for it, the app runs that SQL read-only, and the answer comes back with the trace of the whole exchange attached. This post is about building it — which parts Snails owns, which parts the app owns, and the decisions that landed on the app side of that line.
+Trail is the public Snails demo at [trail-demo.snails-rb.org](https://trail-demo.snails-rb.org). Ask it what the app did in the last ten minutes and the answer comes back with the SQL behind it, the rows it returned, and a trace card for the whole exchange. This post builds that demo step by step: sessions first, then the chat endpoint and its read-only SQL boundary, then trace storage, then the driver that keeps the logs and traces coming.
 
-![Trail's chat screen: live logs on the left, a question and its answer on the right, with the SQL, the result rows, and the analysis trace under the answer. Capture from the local e2e run, where a mock agent stands in for the private query agent.](/demo/logs-answered-desktop.webp)
+One boundary up front. The query agent that writes the SQL is a private service in the live deployment and a mock agent in this repository — locally, the demo runs end to end on the mock. Everything this post covers is the app side of that boundary: what Snails provides, and what the app had to own itself.
 
-## What the framework owns, what the app owns
+## Start with sessions
 
-The split is the design. Snails provides the HTTP server and routing, the SQLite adapter, the job queue, the tracer, and the OTLP exporter. Trail owns everything a demo actually needs on top: the chat backend, the log sink, the read-only SQL policy, the trace store, retention, session auth, and the React UI.
+There is no login page and there are no accounts. The UI sends a public operator token to `POST /v1/session`, and every visitor lands in the same shared demo session. The token is public on purpose — it only starts that shared session and grants nothing beyond the public demo. It's also a different token from the OTLP ingest token; conflating them would be a mistake Trail's code calls out explicitly.
 
-That boundary is worth being precise about, because it is also the boundary you'd hit in a real app. The framework will happily store your spans and run your queries; it will not decide who is allowed to ask what, how long traces live, or what generated SQL is allowed to do. Those decisions are yours. Trail makes each of them explicitly, in app code you can read.
-
-## Sessions are the app's problem
-
-Trail has no login page and no accounts. The UI sends a public operator token to `POST /v1/session`, the server compares it against the configured token, and on a match the browser gets a signed JWT cookie. Every visitor shares that one demo session. The token is public on purpose: it only starts the shared session and grants nothing beyond the public demo. It is not the OTLP ingest token, and it is not a credential for anything else.
-
-The check is a constant-time comparison, and a missing, blank, or non-string token fails it like any wrong token:
+The check is a constant-time comparison, and anything missing, blank, or non-string fails it the same way a wrong token does:
 
 ```ruby
 provided = params["operator_token"]
@@ -33,13 +27,11 @@ if !provided.present? ||
 end
 ```
 
-The cookie that comes back is `httponly`, `Secure`, and `SameSite`, and the session has no server-side state — the signed cookie is the whole session. If no operator token is configured, session creation answers 503 instead of falling open. Failing closed on missing configuration is a small decision, but it's the kind that matters when the token is public by design: the demo is open to anyone, and still has exactly one way in.
+On a match, the server sets a signed JWT cookie — `httponly`, `Secure`, `SameSite` — and that's the whole session. No server-side state to expire, revoke, or clean up later. If no operator token is configured at all, session creation fails closed with a 503 rather than falling open. The full controller is small enough to read in one sitting: [sessions_controller.rb](https://github.com/snails-rb/trail-demo/blob/main/app/controllers/sessions_controller.rb).
 
-## Generated SQL runs read-only, in the app
+## Let the agent propose SQL. Run it read-only.
 
-The query agent lives outside this repository — a private service in the live deployment, a mock agent in local development and tests. What crosses that boundary is narrow: the agent gets the question and the log schema, and sends back SQL. Everything after that is the app's problem, and the app treats generated SQL as untrusted input.
-
-Execution is owned by one service, `ReadOnlyQuery`. It owns the whole policy — which statements may run, how many rows come back, how long a query may take, and how big the SQL text may be:
+The chat endpoint forwards your question to the query agent. The agent returns SQL, and the app runs it — through an internal endpoint the browser never calls, on a read-only connection. That boundary is the whole security model, so the app states it as policy constants in one service, `ReadOnlyQuery`:
 
 ```ruby
 DEFAULT_ROWS = 200
@@ -50,13 +42,15 @@ MAX_SQL_BYTES = 8_192
 ALLOWED_KEYWORDS = [ "SELECT", "WITH", "EXPLAIN" ].freeze
 ```
 
-Execution always goes through a read-only connection (`Sqlx::Connection.open(read_only: true)`). The write pool would remove the boundary, so the code says so in a comment and never uses it here. The endpoint that fronts it, `POST /internal/queries`, adds its own guards: proxied requests are rejected, a separate internal token authenticates the caller, the JSON body is capped at 64 KiB, and only `sql`, `limit`, and `timeout_s` fields are accepted — an unknown field is a 400. Failures keep the HTTP contract explicit: an invalid request is a 400, a refused statement or an execution error is a 422. The browser never calls this endpoint; it is server-to-server only.
+Execution always uses `Sqlx::Connection.open(read_only: true)`. The write pool would dissolve the boundary, so the service says that in a comment and never touches it. The internal endpoint adds its own guards on top: proxied requests are rejected, a separate internal token authenticates the caller, the JSON body is capped at 64 KiB, and only `sql`, `limit`, and `timeout_s` fields are accepted. A refusal and an execution failure both answer 422; a malformed request answers 400. The policy and execution live in [read_only_query.rb](https://github.com/snails-rb/trail-demo/blob/main/app/services/read_only_query.rb); the endpoint itself is in [queries_controller.rb](https://github.com/snails-rb/trail-demo/blob/main/app/controllers/internal/queries_controller.rb).
 
-That split — agent proposes, app disposes — is the part I'd steal for a real product. The model can be wrong, creative, or prompt-injected; the blast radius is capped by the policy constants above and a connection that cannot write.
+![Trail's chat screen: live logs on the left, a question and its answer on the right, with the SQL and result rows under the answer. Capture from the local e2e run, where a mock agent stands in for the private query agent.](/demo/logs-answered-desktop.webp)
 
-## Traces are rows in a table
+That's the finished loop: question in, SQL proposed offstage, SQL executed read-only in the app, answer back with its rows. Treat generated SQL as untrusted input and cap what it can do — the constants above are the entire enforcement.
 
-Trail stores one row per span in SQLite. A span is identified by `(trace_id, span_id)`, so a retried OTLP delivery upserts the same row instead of duplicating it. The model also owns the retention window — seven days — and both the prune job and the workload count read the same cutoff from the model, so the window can't drift between them:
+## Store traces as rows
+
+The framework emits spans; storing them is the app's job. Trail keeps one row per span in SQLite, in a `TraceSpan` model you can read top to bottom. A span is identified by `(trace_id, span_id)`, so a retried OTLP delivery upserts the same row instead of piling up duplicates. The model also owns the retention window — seven days — and both the prune job and the workload queries read the cutoff from the model, so they can't drift apart:
 
 ```ruby
 RETENTION_DAYS = 7
@@ -66,31 +60,31 @@ def retention_cutoff
 end
 ```
 
-The prune job runs daily. That matters more than it sounds like: anyone holding the public demo token can generate work, so without retention a shared demo would grow its SQLite file without bound. This is also a prototype for a telemetry traces backend, which is why the storage model is boring on purpose — one table, one row per span, OTLP field names mapped straight onto columns.
+The prune job runs daily, and it isn't optional housekeeping: anyone holding the public demo token can generate work, so without retention a shared demo grows its database file without bound. The model is in [trace_span.rb](https://github.com/snails-rb/trail-demo/blob/main/app/models/trace_span.rb) if you want the whole picture — JSON columns and datetime columns are declared there because SQLite has no JSON column type and the generated column module only sees TEXT.
 
 ![The trace detail screen for one chat request: the waterfall shows the request span, the agent call, the internal query, and the SELECT spans underneath. Capture from the local e2e run with the mock agent.](/demo/trace-detail-desktop.png)
 
-The waterfall is where the ownership split stops being abstract. Snails emits the HTTP request, SQL, and job process spans; Trail's own spans carry the app's names, like `internal.query`. Select any span and you get its duration, parent, and attributes — and, for the agent call, an honest "No SQL on this span", because the SQL belongs to the spans below it.
+Read the waterfall left to right and the ownership split shows up in the names. Snails emits the HTTP request, SQL, and job process spans. Trail's own spans carry the app's names — `internal.query`, `trail.workload`. Select the agent call and the side panel says "No SQL on this span", which is exactly right: the SQL belongs to the spans below it, where the app actually ran it.
 
-## Keeping the demo alive
+## Keep the demo alive
 
-A demo built on live logs has an obvious failure mode: empty logs. Trail's answer is a driver that runs a cycle of real demo work every 30 seconds through the normal queue — requests, a slow job, and a failing job in rotation. The slow job is not a fake delay injected for effect; it sleeps for real, as queue work, so its trace genuinely lasts long enough to be marked slow:
+Live logs need something generating them. A driver job runs a cycle every 30 seconds through the normal queue: ordinary requests, a slow job, and a failing job in rotation. The slow job is real queue work, not a staged delay:
 
 ```ruby
 SLEEP_SECONDS = 1.2
 
 def self.perform(_data)
   sleep(SLEEP_SECONDS)
-  # ...and log the done event with the sleep in its fields
+  # ...then log the done event, sleep included in its fields
 end
 ```
 
-`GET /up` reports the newest log and trace timestamps next to the usual status, so a quiet demo and a dead one are distinguishable at a glance. Development and tests swap the driver for a synthetic log seed. On demand, a session-protected endpoint runs one driver cycle immediately.
+Because the sleep happens inside the job, its trace honestly lasts long enough to be marked slow, and the log row gives the agent a slow job it can find by name. The failing job does the same for errors. `GET /up` reports the newest log and trace timestamps next to the status, so a quiet demo and a dead one look different at a glance. In development and tests the driver is off and a synthetic seed takes its place.
 
 ## What Trail is not
 
-Trail is not an APM and not a production service. The public deployment answers 404 to external OTLP ingest, keeps one shared demo account, and prunes logs and traces after seven days. There are no metrics, probes, or service maps. And the query agent that writes the SQL is not in this repository.
+Trail is not an APM. The public deployment closes external OTLP ingest (proxied requests get a 404), keeps one shared demo account, and prunes logs and traces after seven days. There are no metrics, probes, or service maps. And the query agent that writes the SQL is not in this repository — the mock you get locally is a stand-in, not the engine.
 
-None of that is a disclaimer pasted on afterwards. Each limit is a decision the demo makes in code: ingest closed at the edge, retention owned by the model, the agent kept outside the trust boundary. That is the part of Trail I would point another developer at — not the chat screen, but the lines where the app says no.
+That boundary is the honest summary of the demo: Snails carries the server, the queue, the database, and the tracer; the app owns sessions, the SQL policy, storage, retention, and the screen you're looking at. If you're building on Snails, that split is the part worth stealing.
 
-Source: [github.com/snails-rb/trail-demo](https://github.com/snails-rb/trail-demo). Framework bugs belong in [snails-rb/snails](https://github.com/snails-rb/snails/issues); demo bugs in the Trail repository.
+Source: [github.com/snails-rb/trail-demo](https://github.com/snails-rb/trail-demo).
