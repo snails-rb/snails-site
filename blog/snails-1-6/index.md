@@ -7,7 +7,7 @@ author: Rinn
 
 *Disclosure: I'm the author of Snails. This post covers the 1.6.0 release and what breaks when you upgrade.*
 
-[Snails](https://github.com/snails-rb/snails) is an API framework for Ruby that keeps Rails conventions and compiles the app, the framework, and the server with [Spinel](https://github.com/matz/spinel) into one native binary. Snails 1.6 is out. Two changes matter most: filters on a base controller and fields on a base form are now inherited by subclasses, and form fields are type-checked before validations run. The rest is smaller: generated model readers, route constraints, JSON-typed params, and built-in tracing. Four changes break on upgrade; the table at the end has the fix for each.
+[Snails](https://github.com/snails-rb/snails) is an API framework for Ruby that keeps Rails conventions and compiles the app, the framework, and the server with [Spinel](https://github.com/matz/spinel) into one native binary. Snails 1.6 is out. Two changes matter most: filters on a base controller and fields on a base form are now inherited by subclasses, and form fields are type-checked before validations run. The rest is smaller: generated model readers, route constraints, JSON-typed params, and built-in tracing. Four changes break on upgrade. The table at the end has the fix for each.
 
 I built 1.6 while running a production app and the [Trail demo](https://trail-demo.snails-rb.org) on Snails. Trail runs on 1.6: logs stream in, a chat agent answers questions about them and shows the SQL and the trace behind each answer. The breaking changes are at the end — start by grepping for `FIELDS` and `config/dev.env`.
 
@@ -83,7 +83,7 @@ end
 
 The type check runs first. If a value has the wrong type, you get an error for that field (`"Count must be an Integer"`), and that field's validations are skipped. A wrong type gets one clear error, not a format error from a converted string. Seven types are supported: `:string`, `:integer`, `:float`, `:time`, `:hash`, `:array`, and `:boolean`.
 
-Only a few string forms are cast. An `:integer` field accepts an Integer or a strict decimal string such as `"42"` or `"-7"`. A `:float` accepts an Integer, a Float, or a numeric string. A `:boolean` accepts true/false and `"true"`, `"false"`, `"1"`, `"0"`. A `:string` field doesn't convert anything: send a JSON number and you get a type error. Send form data and it arrives as a String, so it passes. Nil counts as missing, and so does a blank string for a non-string type. `presence` reports either one. A `default:` must already be the declared type; `nil` defaults are rejected when the form class loads.
+Only a few string forms are cast. An `:integer` field accepts an Integer or a strict decimal string such as `"42"` or `"-7"`. A `:float` accepts an Integer, a Float, or a numeric string. A `:boolean` accepts true/false and `"true"`, `"false"`, `"1"`, `"0"`. A `:string` field doesn't convert anything: send a JSON number and you get a type error. Send form data and it arrives as a String, so it passes. Nil counts as missing, and so does a blank string for a non-string type. `presence` reports either one. A `default:` must already be the declared type. `nil` defaults are rejected when the form class loads.
 
 Two things to change in your forms. The untyped `FIELDS` declaration is gone — switch to `attribute` declarations. And `Form#attributes` is gone: use `to_h` to get every field as a hash (you can now name a field `attributes`). The [forms chapter](https://snails-rb.org/manual/forms/) has the full type table and the validation details.
 
@@ -105,7 +105,7 @@ def email = row["email"]
 def created_at = row["created_at"]
 ```
 
-Your model's own method wins over the generated one. Boolean columns are a type override you declare yourself. A NULL reads back as nil. `--check` fails when the schema and the generated file drift apart. The cost: you don't edit the generated file; the next run overwrites it. That trade-off gets its own post.
+Your model's own method wins over the generated one. Boolean columns are a type override you declare yourself. A NULL reads back as nil. `--check` fails when the schema and the generated file drift apart. The cost: you don't edit the generated file. The next run overwrites it. That trade-off gets its own post.
 
 ### Route constraints
 
@@ -129,11 +129,11 @@ Snails.tracer.transport = Snails::Tracer::OTLPTransport.new(
 )
 ```
 
-The endpoint is your collector's base URL — the transport appends `v1/traces` — and the token becomes the `Authorization: Bearer` header. Keep both in the environment, not in committed code. Once the transport is set, spans appear with no code from you: one per request, one per query or write, one for each job enqueue and run. An inbound `traceparent` header continues the caller's trace, and log lines written inside a span carry the span's `trace_id` and `span_id`. If delivery fails, the span is dropped, and a line is logged locally; your request still succeeds. For work the framework can't see, wrap it in `Snails.tracer.in_span(...)` yourself. Sampler settings and how job runs link to the enqueue are in the [tracing chapter](https://snails-rb.org/manual/tracing/).
+The endpoint is your collector's base URL — the transport appends `v1/traces` — and the token becomes the `Authorization: Bearer` header. Keep both in the environment, not in committed code. Once the transport is set, spans appear with no code from you: one per request, one per query or write, one for each job enqueue and run. An inbound `traceparent` header continues the caller's trace, and log lines written inside a span carry the span's `trace_id` and `span_id`. If delivery fails, the span is dropped, and a line is logged locally. Your request still succeeds. For work the framework can't see, wrap it in `Snails.tracer.in_span(...)` yourself. Sampler settings and how job runs link to the enqueue are in the [tracing chapter](https://snails-rb.org/manual/tracing/).
 
 ### Settings checks
 
-1.6 adds a settings-check hook: override `validate_settings!` on `Snails::Application`. Snails never calls it; call it from your own startup path. Don't call `super`; the base method does nothing.
+1.6 adds a settings-check hook: override `validate_settings!` on `Snails::Application`. Snails never calls it. Call it from your own startup path. The base method does nothing, so don't call `super`.
 
 ### The test gate
 
@@ -155,11 +155,11 @@ snails sync
 
 | Change | What to do |
 |---|---|
-| Forms: the untyped `FIELDS` declaration is removed | Switch to `attribute :name, :type` declarations; use `to_h`, not `attributes` |
+| Forms: the untyped `FIELDS` declaration is removed | Switch to `attribute :name, :type` declarations. Use `to_h`, not `attributes` |
 | `config/dev.env` is no longer read | Move it to `<app_root>/.env.development` |
 | Test target moved from `harness/` to `<app_root>/test/` | Run `snails sync` to create the new layout, then move the test files |
 | Base-controller filters now run for subclasses | An exact duplicate (same `only:` and `except:`) runs once, so leaving it is harmless. To skip it in one subclass, override the method with an empty body. |
 
-Fix `FIELDS` first; a form whose fields are only declared by `FIELDS` fails to load. A leftover `harness/` directory stops the dev server, and `config/dev.env` is no longer read. The full [1.6.0 release notes](https://github.com/snails-rb/snails/releases/tag/v1.6.0) list every change since 1.5.0.
+Fix `FIELDS` first. A form whose fields are only declared by `FIELDS` fails to load. A leftover `harness/` directory stops the dev server, and `config/dev.env` is no longer read. The full [1.6.0 release notes](https://github.com/snails-rb/snails/releases/tag/v1.6.0) list every change since 1.5.0.
 
-If you're on 1.5, run `snails pins check`, then fix `FIELDS`; the table above covers the rest. If you're evaluating Snails, the Trail demo runs on 1.6 and shows the tracing and query path in one place. The [Snails Design](/blog/the-snails-design/) makes the case. If the upgrade breaks something the table doesn't cover, open an issue with the form or route that failed.
+If you're on 1.5, run `snails pins check`, then fix `FIELDS`. The table above covers the rest. If you're evaluating Snails, the Trail demo runs on 1.6 and shows the tracing and query path in one place. If the upgrade breaks something the table doesn't cover, open an issue with the form or route that failed.
