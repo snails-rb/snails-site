@@ -24,6 +24,7 @@ import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
 // `.mjs` is shiki's own export map (`./*` → `./dist/*`), so shiki stays the
 // single declared dependency.
 import dracula from 'shiki/themes/dracula.mjs';
+import ini from 'shiki/langs/ini.mjs';
 import ruby from 'shiki/langs/ruby.mjs';
 import rust from 'shiki/langs/rust.mjs';
 import shellscript from 'shiki/langs/shellscript.mjs';
@@ -34,6 +35,7 @@ import toml from 'shiki/langs/toml.mjs';
 // `text: null` is shiki's passthrough: it keeps a block's shape (a file tree
 // or a session transcript) without pretending to colour it.
 const GRAMMARS = {
+  ini,
   ruby,
   rust,
   sh: shellscript,
