@@ -20,6 +20,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      stylesheet: ${{ steps.stylesheet.outputs.path }}
     steps:
       - uses: actions/checkout@v7
 
@@ -38,6 +40,11 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: bin/build-api --check
+
+      - id: stylesheet
+        run: |
+          stylesheet=$(basename -- "$(find dist/_astro -maxdepth 1 -name '*.css' -print -quit)")
+          echo "path=_astro/$stylesheet" >> "$GITHUB_OUTPUT"
 
       # dist/ carries .nojekyll, which the Pages artifact drops unless hidden
       # files are asked for.
@@ -61,3 +68,26 @@ jobs:
       - uses: actions/configure-pages@v6
       - id: deployment
         uses: actions/deploy-pages@v5
+
+      # deploy-pages returns before Pages and Cloudflare finish serving the
+      # new deployment. A 200 with an empty body is the failure this catches.
+      - name: Check the deployed site serves its pages
+        env:
+          STYLESHEET: ${{ needs.build.outputs.stylesheet }}
+        run: |
+          site_paths=("/" "/$STYLESHEET" "/brand/lockup-horizontal-white.svg" "/blog/rss.xml" "/install.sh")
+          for site_path in "${site_paths[@]}"; do
+            served=false
+            for attempt in {1..30}; do
+              size=$(curl -fsSL -o /dev/null -w '%{size_download}' "https://snails-rb.org$site_path" || true)
+              if (( size > 0 )); then
+                served=true
+                break
+              fi
+              sleep 10
+            done
+            if [[ $served == "false" ]]; then
+              echo "::error::https://snails-rb.org$site_path still serves an empty body after deployment ($attempt attempts)"
+              exit 1
+            fi
+          done

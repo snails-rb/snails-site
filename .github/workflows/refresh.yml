@@ -1,12 +1,13 @@
-name: Refresh the manual
+name: Refresh
 
 # Keeps the vendored manual current without anyone running bin/sync-manual by
-# hand. The chapters live in snails-rb/snails; this copies them into manual/ and
-# commits what changed.
+# hand, then asks site.yml to rebuild and deploy. The deploy runs even when
+# the manual did not change, so /api/ still follows runtime/ in snails:
+# bin/build-api fetches that tree at build time.
 #
-# The API documentation is not touched here: bin/build-api fetches runtime/ from the
-# same repo at build time, so it is always built from the current tree. There is
-# nothing to keep in sync.
+# This is the only scheduled workflow that asks site.yml to deploy. When two
+# scheduled workflows dispatched site.yml minutes apart, the second deploy
+# was rejected while the first Pages deployment was still in progress.
 #
 # A chapter that disappears fails the run instead of being dropped: the site
 # links to chapters by slug, so a rename or removal is done by hand, together
@@ -25,7 +26,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: refresh-manual
+  group: refresh
   cancel-in-progress: false
 
 jobs:
@@ -71,7 +72,6 @@ jobs:
           npm test
 
       - name: Commit what changed
-        id: commit
         if: steps.sync.outputs.changed == 'true'
         run: |
           git add manual
@@ -81,10 +81,8 @@ jobs:
             -m "$(git diff --cached --stat | tail -1)"
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin HEAD:"${GITHUB_REF_NAME}"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy what changed
-        if: steps.commit.outputs.changed == 'true'
+      - name: Deploy the site
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run site.yml --ref "${GITHUB_REF_NAME}"
+        run: gh workflow run site.yml --ref "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}"
