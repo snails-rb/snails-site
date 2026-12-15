@@ -1,6 +1,6 @@
 # Rate Limiting
 
-`ActionDispatch::RateLimit` limits how often a client can reach an action and rejects listed client addresses outright. The dispatcher evaluates the rules before the controller runs; the app declares the rules and can customize the rejection responses (see [Evaluating rules](#evaluating-rules)). [Requests and Parameters](07-requests-and-parameters.md) covers how the client address is calculated behind proxies.
+`ActionDispatch::RateLimit` limits how often a client can reach an action, rejects listed client addresses outright, and exempts safelisted requests from both. The dispatcher evaluates the rules before the controller runs; the app declares the rules and can customize the rejection responses (see [Evaluating rules](#evaluating-rules)). [Requests and Parameters](07-requests-and-parameters.md) covers how the client address is calculated behind proxies.
 
 ## Throttles
 
@@ -26,9 +26,23 @@ end
 
 For blocked addresses and ranges, declare them directly with `blocklist_ip` instead of writing a rule by hand (see [Blocked addresses](#blocked-addresses)).
 
+## Safelists
+
+A safelist rule exempts a request from every blocklist and throttle when its block returns a truthy value. Safelists run first, so a safelisted request is never blocked and never increments a counter — even when a blocklist also matches it:
+
+```ruby
+ActionDispatch::RateLimit.safelist("office") do |req|
+  req.remote_ip == "198.51.100.9"
+end
+```
+
+For exempt addresses and ranges, declare them directly with `safelist_ip` instead of writing a rule by hand. It takes the same exact addresses and CIDR ranges as `blocklist_ip` and validates them at declaration the same way.
+
+The framework declares one default safelist: the `/up` health-check path. A liveness probe from a blocked or throttled source would read as down and restart a healthy process, so `/up` stays reachable. The exemption follows the `/up` path. An app that serves its health check at another path declares its own safelist for that path.
+
 ## Evaluating rules
 
-The dispatcher evaluates the rules for every matched route before the controller runs: blocklists first, then throttles. A blocked request never reaches the throttle counters, and the health route (`/up`) is exempt. On a match, the dispatcher answers through a responder. The defaults are JSON errors — 403 for a blocklist match, and 429 with a `Retry-After` header for a throttle. An app that wants a different default replaces either responder in its boot wiring:
+The dispatcher evaluates the rules for every matched route before the controller runs: safelists first, then blocklists, then throttles. A safelisted request reaches neither the blocklists nor the counters, and a blocked request never reaches the throttle counters. On a match, the dispatcher responds through a responder. The defaults are JSON errors — 403 for a blocklist match, and 429 with a `Retry-After` header for a throttle. An app that wants a different default replaces either responder in its boot wiring:
 
 ```ruby
 # config/environment.rb
@@ -40,7 +54,7 @@ ActionDispatch::RateLimit.throttled_responder = ->(req, retry_after) {
 }
 ```
 
-A responder returns `[status, headers, body]`; the throttled responder also receives the retry-after seconds. Evaluation order is fixed: declared blocked ranges first, then blocklist rules, then throttle counters — a blocked request never increments a throttle counter. There is no manual evaluation step for apps to call: declaring the rules and the responders is the whole integration.
+A responder returns `[status, headers, body]`; the throttled responder also receives the retry-after seconds. Evaluation order is fixed: declared safelisted ranges first, then safelist rules, then declared blocked ranges, then blocklist rules, then throttle counters — a safelisted request increments no counter, and neither does a blocked one. There is no manual evaluation step for apps to call: declaring the rules and the responders is the whole integration.
 
 ## Client identity
 
@@ -55,7 +69,7 @@ ActionDispatch::RateLimit.blocklist_ip("203.0.113.9")
 ActionDispatch::RateLimit.blocklist_ip("198.51.100.0/24")
 ```
 
-Declarations are recorded in version control with the other rules. Entries are normalized (trimmed, downcased, IPv4-mapped prefix dropped) and validated at declaration, so an invalid address or prefix length raises `ArgumentError` when the app boots. IPv4-mapped IPv6 clients (`::ffff:203.0.113.9`) match IPv4 ranges.
+Declarations are recorded in version control with the other rules. Entries are normalized (trimmed, downcased, IPv4-mapped prefix dropped) and validated at declaration, so an invalid address or prefix length raises `ArgumentError` when the app boots. IPv4-mapped IPv6 clients (`::ffff:203.0.113.9`) match IPv4 ranges. `safelist_ip` takes the same entries and applies the same validation (see [Safelists](#safelists)).
 
 ## Windows and storage
 
